@@ -18,168 +18,237 @@ export default function TeamPage() {
 
 const [teamData, setTeamData] = useState([]);
 const [selectedMember, setSelectedMember] = useState(null);
+const [isLoading, setIsLoading] = useState(true);
 
-const networkCanvasRef = useRef(null);
 const cursorCanvasRef = useRef(null);
 
 /* ---------------- FETCH TEAM DATA ---------------- */
 
 useEffect(()=>{
 
-fetch("https://armatrix-teampage.onrender.com/api/team")
+fetch("/api/team")
 .then(res=>res.json())
-.then(data=>setTeamData(data))
-.catch(err=>console.error("Fetch error:",err));
+.then(data=>{
+  setTeamData(data);
+  setIsLoading(false);
+})
+.catch(err=>{
+  console.error("Fetch error:",err);
+  setIsLoading(false);
+});
 
 },[]);
 
-/* ---------------- NEURAL NETWORK BACKGROUND ---------------- */
+// Neural Network canvas removed for performance and cleaner aesthetics
 
-useEffect(()=>{
+/* ---------------- SPLASHER BACKGROUND (WEBGL OPTIMIZED) ---------------- */
+  useEffect(()=>{
+    const canvas = cursorCanvasRef.current;
+    if(!canvas) return;
+    const gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
+    if(!gl) return;
 
-const canvas = networkCanvasRef.current;
-const ctx = canvas.getContext("2d");
+    let animFrame;
 
-let nodes=[];
-const nodeCount=40;
+    // Use extreme downscaling (25%) for massive performance boost on any GPU
+    const renderScale = 0.25; 
 
-function resize(){
-canvas.width=window.innerWidth;
-canvas.height=window.innerHeight;
-}
+    function resize(){
+      canvas.width = window.innerWidth * renderScale;
+      canvas.height = window.innerHeight * renderScale;
+      canvas.style.width = window.innerWidth + 'px';
+      canvas.style.height = window.innerHeight + 'px';
+      gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+    }
+    resize();
+    window.addEventListener("resize",resize);
 
-resize();
-window.addEventListener("resize",resize);
+    const vsSource = `
+      attribute vec2 a_position;
+      void main() {
+        gl_Position = vec4(a_position, 0.0, 1.0);
+      }
+    `;
 
-for(let i=0;i<nodeCount;i++){
+    const fsSource = `
+      precision mediump float;
+      uniform vec2 u_resolution;
+      uniform float u_time;
+      uniform vec2 u_mouse;
 
-nodes.push({
-x:Math.random()*canvas.width,
-y:Math.random()*canvas.height,
-vx:(Math.random()-0.5)*0.25,
-vy:(Math.random()-0.5)*0.25
-});
+      // Hash function and snoise
+      vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+      vec2 mod289(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+      vec3 permute(vec3 x) { return mod289(((x*34.0)+1.0)*x); }
 
-}
+      float snoise(vec2 v) {
+        const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+        vec2 i  = floor(v + dot(v, C.yy));
+        vec2 x0 = v - i + dot(i, C.xx);
+        vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+        vec4 x12 = x0.xyxy + C.xxzz;
+        x12.xy -= i1;
+        i = mod289(i);
+        vec3 p = permute(permute(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
+        vec3 m = max(0.5 - vec3(dot(x0,x0), dot(x12.xy,x12.xy), dot(x12.zw,x12.zw)), 0.0);
+        m = m*m; m = m*m;
+        vec3 x = 2.0 * fract(p * C.www) - 1.0;
+        vec3 h = abs(x) - 0.5;
+        vec3 ox = floor(x + 0.5);
+        vec3 a0 = x - ox;
+        m *= 1.79284291400159 - 0.85373472095314 * (a0*a0 + h*h);
+        vec3 g;
+        g.x  = a0.x  * x0.x  + h.x  * x0.y;
+        g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+        return 130.0 * dot(m, g);
+      }
 
-function draw(){
+      float fbm(vec2 st) {
+          float value = 0.0;
+          float amplitude = 0.5;
+          mat2 rot = mat2(cos(0.5), sin(0.5), -sin(0.5), cos(0.5));
+          for (int i = 0; i < 3; i++) { // Ultra fast performance (3 octaves)
+              value += amplitude * snoise(st);
+              st = rot * st * 2.0;
+              amplitude *= 0.5;
+          }
+          return value;
+      }
 
-ctx.clearRect(0,0,canvas.width,canvas.height);
+      void main() {
+          vec2 st = gl_FragCoord.xy / u_resolution.xy;
+          float aspect = u_resolution.x / u_resolution.y;
+          st.x *= aspect;
 
-for(let i=0;i<nodes.length;i++){
+          vec2 mouse = u_mouse / u_resolution.xy;
+          mouse.x *= aspect;
+          
+          float dist = distance(st, mouse);
+          vec2 dir = normalize(st - mouse + 0.0001);
+          float force = exp(-dist * 5.0);
+          vec2 smudge = dir * force * 0.05; 
+          
+          vec2 center = vec2(0.5 * aspect, 0.5);
+          float centerDist = distance(st, center);
+          float roboMask = smoothstep(0.25, 0.75, centerDist);
+          
+          vec2 q = vec2(0.0);
+          q.x = fbm(st * 1.5 + smudge + vec2(0.0, u_time * 0.02));
+          q.y = fbm(st * 1.5 + smudge + vec2(1.0, u_time * 0.02));
+          
+          vec2 r = vec2(0.0);
+          r.x = fbm(st * 1.5 + 1.0 * q + smudge + vec2(1.7, 9.2) + u_time * 0.04);
+          r.y = fbm(st * 1.5 + 1.0 * q + smudge + vec2(8.3, 2.8) + u_time * 0.05);
+          
+          float f = fbm(st * 1.5 + 1.2 * r + smudge);
+          
+          vec3 bg = vec3(0.01, 0.015, 0.04); 
+          vec3 glow1 = vec3(0.0, 0.2, 0.5); 
+          vec3 glow2 = vec3(0.0, 0.6, 0.8); 
+          
+          vec3 color = bg;
+          float finalF = f * roboMask;
+          
+          color = mix(color, glow1, smoothstep(0.1, 0.7, finalF));
+          color = mix(color, glow2, smoothstep(0.5, 1.0, finalF + q.x * 0.3 * roboMask));
+          
+          color += glow2 * smoothstep(0.8, 1.0, finalF) * 0.4;
+          
+          float mouseGlow = exp(-dist * 4.0) * roboMask;
+          color += vec3(0.0, 0.3, 0.5) * mouseGlow * 0.15;
+          
+          color = smoothstep(0.0, 1.0, color);
+          color = pow(color, vec3(1.1));
+          
+          gl_FragColor = vec4(color, 1.0);
+      }
+    `;
 
-let n1=nodes[i];
+    function createShader(gl, type, source) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if(!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+        console.error("Shader compile failed:", gl.getShaderInfoLog(shader));
+        gl.deleteShader(shader);
+        return null;
+      }
+      return shader;
+    }
 
-n1.x+=n1.vx;
-n1.y+=n1.vy;
+    const vertexShader = createShader(gl, gl.VERTEX_SHADER, vsSource);
+    const fragmentShader = createShader(gl, gl.FRAGMENT_SHADER, fsSource);
 
-if(n1.x<0||n1.x>canvas.width) n1.vx*=-1;
-if(n1.y<0||n1.y>canvas.height) n1.vy*=-1;
+    const program = gl.createProgram();
+    gl.attachShader(program, vertexShader);
+    gl.attachShader(program, fragmentShader);
+    gl.linkProgram(program);
+    gl.useProgram(program);
 
-ctx.beginPath();
-ctx.arc(n1.x,n1.y,2,0,Math.PI*2);
-ctx.fillStyle="rgba(0,255,136,0.5)";
-ctx.fill();
+    const positionBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+    const positions = new Float32Array([
+      -1, -1,
+       1, -1,
+      -1,  1,
+      -1,  1,
+       1, -1,
+       1,  1,
+    ]);
+    gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
 
-for(let j=i+1;j<nodes.length;j++){
+    const positionLocation = gl.getAttribLocation(program, "a_position");
+    gl.enableVertexAttribArray(positionLocation);
+    gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
 
-let n2=nodes[j];
-let dx=n1.x-n2.x;
-let dy=n1.y-n2.y;
-let dist=Math.sqrt(dx*dx+dy*dy);
+    const resolutionLocation = gl.getUniformLocation(program, "u_resolution");
+    const timeLocation = gl.getUniformLocation(program, "u_time");
+    const mouseLocation = gl.getUniformLocation(program, "u_mouse");
 
-if(dist<110){
+    let mouseX = window.innerWidth / 2;
+    let mouseY = window.innerHeight / 2;
+    let targetMouseX = mouseX;
+    let targetMouseY = mouseY;
 
-ctx.beginPath();
-ctx.moveTo(n1.x,n1.y);
-ctx.lineTo(n2.x,n2.y);
-ctx.strokeStyle=`rgba(0,255,136,${0.15-(dist/700)})`;
-ctx.lineWidth=1;
-ctx.stroke();
+    const onMouseMove = (e) => {
+      targetMouseX = e.clientX;
+      targetMouseY = window.innerHeight - e.clientY; 
+    };
+    window.addEventListener("mousemove", onMouseMove);
 
-}
+    let startTime = Date.now();
+    let then = Date.now();
+    const fpsInterval = 1000 / 30; // Limit strictly to 30 FPS
 
-}
+    function render() {
+      animFrame = requestAnimationFrame(render);
+      
+      const now = Date.now();
+      const elapsed = now - then;
+      
+      if (elapsed > fpsInterval) {
+        then = now - (elapsed % fpsInterval);
+        
+        // Smooth mouse movement
+        mouseX += (targetMouseX - mouseX) * 0.1;
+        mouseY += (targetMouseY - mouseY) * 0.1;
 
-}
+        gl.uniform2f(resolutionLocation, gl.canvas.width, gl.canvas.height);
+        gl.uniform1f(timeLocation, (Date.now() - startTime) / 1000.0);
+        gl.uniform2f(mouseLocation, mouseX, mouseY);
 
-requestAnimationFrame(draw);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+      }
+    }
+    render();
 
-}
+    return () => {
+      window.removeEventListener("resize", resize);
+      window.removeEventListener("mousemove", onMouseMove);
+      cancelAnimationFrame(animFrame);
+    };
 
-draw();
-
-return ()=>window.removeEventListener("resize",resize);
-
-},[]);
-
-/* ---------------- LIQUID CURSOR ---------------- */
-
-useEffect(()=>{
-
-const canvas = cursorCanvasRef.current;
-const ctx = canvas.getContext("2d");
-
-let blobs=[];
-const maxBlobs=40;
-
-function resize(){
-canvas.width=window.innerWidth;
-canvas.height=window.innerHeight;
-}
-
-resize();
-window.addEventListener("resize",resize);
-
-window.addEventListener("mousemove",(e)=>{
-
-blobs.push({
-x:e.clientX,
-y:e.clientY,
-radius:18,
-alpha:0.9
-});
-
-if(blobs.length>maxBlobs) blobs.shift();
-
-});
-
-function animate(){
-
-ctx.clearRect(0,0,canvas.width,canvas.height);
-
-ctx.globalCompositeOperation="lighter";
-
-blobs.forEach((b,i)=>{
-
-b.radius*=0.97;
-b.alpha*=0.94;
-
-const gradient = ctx.createRadialGradient(
-b.x,b.y,0,
-b.x,b.y,b.radius
-);
-
-gradient.addColorStop(0,"rgba(255,220,60,0.9)");
-gradient.addColorStop(0.3,"rgba(255,80,140,0.6)");
-gradient.addColorStop(1,"rgba(255,80,140,0)");
-
-ctx.beginPath();
-ctx.fillStyle=gradient;
-ctx.arc(b.x,b.y,b.radius,0,Math.PI*2);
-ctx.fill();
-
-});
-
-requestAnimationFrame(animate);
-
-}
-
-animate();
-
-return ()=>window.removeEventListener("resize",resize);
-
-},[]);
+  },[]);
 
 /* ---------------- CARD BURST ---------------- */
 
@@ -226,39 +295,28 @@ return(
 
 <LayoutGroup>
 
-<div className="relative min-h-screen bg-[#080C16] text-white overflow-x-hidden font-sans">
+<div className="relative min-h-screen bg-transparent text-white overflow-x-hidden font-sans">
 
-{/* Neural Network */} <canvas
-ref={networkCanvasRef}
-className="fixed inset-0 z-[1] pointer-events-none"
-/>
+      {/* Neural Network removed for clean architecture 
+           Splasher Background */} 
+      <canvas
+        ref={cursorCanvasRef}
+        className="fixed inset-0 z-[-1] pointer-events-none"
+      />
 
-{/* Liquid Cursor */} <canvas
-ref={cursorCanvasRef}
-className="fixed inset-0 z-[2] pointer-events-none"
-/>
-
-{/* Robot Background */}
-
-<div className="fixed inset-0 z-0 overflow-hidden">
-
-<div className="relative w-full h-full scale-[1.6] translate-y-[8%] md:scale-110 md:translate-y-0 md:origin-top">
-
-<iframe
-src="https://my.spline.design/nexbotrobotcharacterconcept-3PtCn87VZhADwRspVRo4DOBW/"
-frameBorder="0"
-width="100%"
-height="100%"
-allow="autoplay; fullscreen; xr-spatial-tracking"
-className="w-full h-full opacity-80"
-/>
-
-</div>
-
-<div className="absolute inset-0 bg-gradient-to-b from-[#080C16]/80 via-transparent to-[#080C16] pointer-events-none"/>
-<div className="absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_0%,#080C16_90%)] opacity-40 pointer-events-none"/>
-
-</div>
+      {/* Robot Background */}
+      <div className="fixed inset-0 z-0 overflow-hidden mix-blend-screen pointer-events-none">
+        <div className="relative w-full h-full scale-[1.6] translate-y-[8%] md:scale-[1.3] md:translate-y-[2%] md:origin-top pointer-events-auto">
+          <iframe 
+            src="https://my.spline.design/nexbotrobotcharacterconcept-3PtCn87VZhADwRspVRo4DOBW/" 
+            frameBorder="0" 
+            width="100%" 
+            height="100%" 
+            allow="autoplay; fullscreen; xr-spatial-tracking"
+            className="w-full h-full opacity-90"
+          />
+        </div>
+      </div>
 
 {/* LOGO */}
 
@@ -295,7 +353,29 @@ The <span className="text-transparent bg-clip-text bg-gradient-to-r from-[#00FF8
 
 </div>
 
+<AnimatePresence mode="wait">
+{isLoading ? (
+<motion.div 
+  key="loader"
+  initial={{ opacity: 0 }}
+  animate={{ opacity: 1 }}
+  exit={{ opacity: 0 }}
+  className="flex flex-col items-center justify-center min-h-[40vh] col-span-full pointer-events-auto"
+>
+  <div className="relative w-20 h-20">
+    <div className="absolute inset-0 border-t-2 border-r-2 border-[#00FF88] rounded-full animate-spin"></div>
+    <div className="absolute inset-2 border-b-2 border-l-2 border-[#0088FF] rounded-full animate-[spin_1.5s_linear_infinite_reverse]"></div>
+    <div className="absolute inset-0 flex items-center justify-center">
+      <div className="w-2 h-2 bg-white rounded-full animate-pulse"></div>
+    </div>
+  </div>
+  <p className="mt-6 text-[#00FF88] tracking-[0.2em] font-mono text-sm uppercase animate-pulse">
+    Initializing Team
+  </p>
+</motion.div>
+) : (
 <motion.div
+key="grid"
 variants={containerVariants}
 initial="hidden"
 animate="show"
@@ -315,7 +395,7 @@ onClick={(e)=>{
 createBurst(e.clientX,e.clientY);
 setSelectedMember(member);
 }}
-className="cursor-pointer group relative bg-[#080C16]/80 border border-white/10 rounded-2xl p-6 md:p-12 backdrop-blur-sm overflow-hidden hover:bg-white/[0.08] hover:border-white/20 shadow-[0_0_30px_rgba(0,0,0,0.5)] flex flex-col h-full pointer-events-auto"
+className="cursor-pointer group relative bg-white/[0.02] border border-white/[0.05] rounded-3xl p-6 md:p-12 backdrop-blur-sm overflow-hidden hover:bg-white/[0.05] hover:border-white/[0.15] hover:shadow-[0_0_40px_rgba(0,180,255,0.15)] flex flex-col h-full pointer-events-auto transition-all duration-300"
 
 >
 
@@ -344,6 +424,8 @@ className="cursor-pointer group relative bg-[#080C16]/80 border border-white/10 
 ))}
 
 </motion.div>
+)}
+</AnimatePresence>
 
 </div>
 
@@ -357,18 +439,18 @@ className="cursor-pointer group relative bg-[#080C16]/80 border border-white/10 
 initial={{opacity:0}}
 animate={{opacity:1}}
 exit={{opacity:0}}
-className="fixed inset-0 z-[100] bg-black/70 backdrop-blur-xl flex items-center justify-center p-4"
+className="fixed inset-0 z-[100] bg-[#01030a]/90 flex items-center justify-center p-4"
 onClick={()=>setSelectedMember(null)}
 
 >
 
 <motion.div
 layoutId={`card-${selectedMember.id}`}
-initial={{scale:0.6,opacity:0}}
+initial={{scale:0.8,opacity:0}}
 animate={{scale:1,opacity:1}}
-exit={{scale:0.6,opacity:0}}
-transition={{type:"spring",stiffness:200,damping:20}}
-className="relative bg-[#080C16] border border-white/10 rounded-3xl p-6 md:p-10 max-w-xl w-full shadow-[0_0_80px_rgba(0,255,136,0.25)]"
+exit={{scale:0.8,opacity:0}}
+transition={{type:"spring",stiffness:400,damping:30}}
+className="relative bg-[#020512] border border-cyan-500/20 rounded-3xl p-6 md:p-10 max-w-xl w-full shadow-[0_0_60px_rgba(0,150,255,0.15)]"
 onClick={(e)=>e.stopPropagation()}
 
 >
