@@ -50,8 +50,9 @@ fetch("/api/team")
 
     let animFrame;
 
-    // Use extreme downscaling (25%) for massive performance boost on any GPU
-    const renderScale = 0.25; 
+    // Restoring crystal clear 1.0 scale for beautiful crisp fluids
+    // High-performance is maintained by the strict 30 FPS cap and 3-octaves.
+    const renderScale = 1.0; 
 
     function resize(){
       canvas.width = window.innerWidth * renderScale;
@@ -130,7 +131,7 @@ fetch("/api/team")
           
           vec2 center = vec2(0.5 * aspect, 0.5);
           float centerDist = distance(st, center);
-          float roboMask = smoothstep(0.25, 0.75, centerDist);
+          float roboMask = smoothstep(0.05, 0.45, centerDist);
           
           vec2 q = vec2(0.0);
           q.x = fbm(st * 1.5 + smudge + vec2(0.0, u_time * 0.02));
@@ -142,7 +143,7 @@ fetch("/api/team")
           
           float f = fbm(st * 1.5 + 1.2 * r + smudge);
           
-          vec3 bg = vec3(0.01, 0.015, 0.04); 
+          vec3 bg = vec3(0.0); // Pure deep black, totally hiding the mask
           vec3 glow1 = vec3(0.0, 0.2, 0.5); 
           vec3 glow2 = vec3(0.0, 0.6, 0.8); 
           
@@ -305,7 +306,12 @@ return(
       />
 
       {/* Robot Background */}
-      <div className="fixed inset-0 z-0 overflow-hidden mix-blend-screen pointer-events-none">
+      <motion.div 
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: 1.5, delay: 1.2 }}
+        className="fixed inset-0 z-0 overflow-hidden mix-blend-screen pointer-events-none"
+      >
         <div className="relative w-full h-full scale-[1.6] translate-y-[8%] md:scale-[1.3] md:translate-y-[2%] md:origin-top pointer-events-auto">
           <iframe 
             src="https://my.spline.design/nexbotrobotcharacterconcept-3PtCn87VZhADwRspVRo4DOBW/" 
@@ -316,7 +322,7 @@ return(
             className="w-full h-full opacity-90"
           />
         </div>
-      </div>
+      </motion.div>
 
 {/* LOGO */}
 
@@ -386,7 +392,6 @@ className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6"
 {teamData.map(member=>(
 
 <motion.div
-layoutId={`card-${member.id}`}
 key={member.id}
 variants={cardVariants}
 whileHover={{y:-10,scale:1.05}}
@@ -445,11 +450,10 @@ onClick={()=>setSelectedMember(null)}
 >
 
 <motion.div
-layoutId={`card-${selectedMember.id}`}
-initial={{scale:0.8,opacity:0}}
+initial={{scale:0.9,opacity:0}}
 animate={{scale:1,opacity:1}}
-exit={{scale:0.8,opacity:0}}
-transition={{type:"spring",stiffness:400,damping:30}}
+exit={{scale:0.9,opacity:0}}
+transition={{duration: 0.15, ease: "easeOut"}}
 className="relative bg-[#020512] border border-cyan-500/20 rounded-3xl p-6 md:p-10 max-w-xl w-full shadow-[0_0_60px_rgba(0,150,255,0.15)]"
 onClick={(e)=>e.stopPropagation()}
 
